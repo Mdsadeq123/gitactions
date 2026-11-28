@@ -17,9 +17,8 @@ concurrency:
 
 jobs:
   frontend:
-    # skip pull requests from forks, this is my own server
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, todo]
+    # build jobs run on GitHub's machines, not on my EC2
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: frontend
@@ -33,8 +32,7 @@ jobs:
       - run: npm run build
 
   backend:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, todo]
+    runs-on: ubuntu-latest
     # throwaway database, removed when the job ends
     services:
       postgres:
@@ -69,7 +67,7 @@ jobs:
     name: Push to Docker Hub
     needs: [frontend, backend]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: [self-hosted, Linux, todo]
+    runs-on: ubuntu-latest
     env:
       BACKEND_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/todo-backend
       FRONTEND_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/todo-frontend
@@ -92,6 +90,7 @@ jobs:
 
   deploy:
     needs: docker
+    # only this job runs on EC2
     runs-on: [self-hosted, Linux, todo]
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -113,7 +112,7 @@ jobs:
 
           if docker compose pull && docker compose up -d && check; then
             echo "$TAG" > "$HOME/todo-last-good"
-            docker image prune -af --filter "until=168h"
+            docker image prune -af
             exit 0
           fi
 
