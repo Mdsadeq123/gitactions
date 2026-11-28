@@ -1,4 +1,4 @@
-ame: todo
+name: todo
 
 services:
   db:
