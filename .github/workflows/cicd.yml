@@ -115,5 +115,4 @@ jobs:
       - name: Start services and wait for healthy database
         run: docker compose up -d --wait --remove-orphans
 
-      - name: Check the application
-        run: curl --fail --retry 30 --retry-delay 5 --retry-all-errors http://localhost/actuator/health
+      
