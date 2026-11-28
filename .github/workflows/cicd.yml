@@ -1,39 +1,37 @@
-name: Todo App CI/CD
+name: Todo Application CI/CD
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   pull_request:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
-
-permissions:
-  contents: read
-
-# one run per branch at a time, never cancel a run on main halfway
-concurrency:
-  group: todo-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   frontend:
-    # build jobs run on GitHub's machines, not on my EC2
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run build
+
+      - name: Install, lint and build
+        run: |
+          npm ci
+          npm run lint
+          npm run build
 
   backend:
     runs-on: ubuntu-latest
-    # throwaway database, removed when the job ends
     services:
       postgres:
         image: postgres:17
@@ -54,17 +52,20 @@ jobs:
       DB_USERNAME: todo_ci
       DB_PASSWORD: ci_only_password
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - name: Test and package
+
+      - name: Test backend
         run: bash mvnw -B verify
         working-directory: backend
 
   docker:
-    name: Push to Docker Hub
     needs: [frontend, backend]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -72,53 +73,47 @@ jobs:
       BACKEND_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/todo-backend
       FRONTEND_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/todo-frontend
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/login-action@v4
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build images
+      - name: Build container images
         run: |
           docker build -t "$BACKEND_IMAGE:latest" -t "$BACKEND_IMAGE:$GITHUB_SHA" backend
           docker build -t "$FRONTEND_IMAGE:latest" -t "$FRONTEND_IMAGE:$GITHUB_SHA" frontend
 
-      - name: Push images
+      - name: Push container images
         run: |
           docker push --all-tags "$BACKEND_IMAGE"
           docker push --all-tags "$FRONTEND_IMAGE"
 
   deploy:
     needs: docker
-    # only this job runs on EC2
-    runs-on: [self-hosted, Linux, todo]
+    runs-on: self-hosted
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DB_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
       TAG: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/login-action@v4
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Deploy, check, roll back if broken
-        run: |
-          check() {
-            curl --fail --silent --show-error --retry 30 --retry-delay 5 --retry-all-errors \
-              http://localhost/actuator/health
-          }
+      - name: Pull latest container images
+        run: docker compose pull
 
-          if docker compose pull && docker compose up -d && check; then
-            echo "$TAG" > "$HOME/todo-last-good"
-            docker image prune -af
-            exit 0
-          fi
+      - name: Start services and wait for healthy database
+        run: docker compose up -d --wait --remove-orphans
 
-          docker compose logs --tail 50 backend
-          if [ -f "$HOME/todo-last-good" ]; then
-            echo "Rolling back"
-            TAG=$(cat "$HOME/todo-last-good") docker compose up -d
-          fi
-          exit 1
+      - name: Check the application
+        run: curl --fail --retry 30 --retry-delay 5 --retry-all-errors http://localhost/actuator/health
